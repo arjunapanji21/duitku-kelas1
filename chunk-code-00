@@ -1,0 +1,150 @@
+/**
+ * DuitKu — Catatan Kas Usaha & Pribadi (Kelas 1: Apps Script + Spreadsheet)
+ * Frontend Index.html dilayani doGet(); data di Google Spreadsheet.
+ *
+ * Cara pasang (member): tempel file ini utuh ke Code.gs, buat file HTML
+ * bernama Index lalu tempel Index.html utuh, jalankan setupDatabase() sekali,
+ * lalu Deploy > New deployment > Web app > Execute as: Me,
+ * Who has access: Anyone. Alamat /exec adalah alamat aplikasinya.
+ */
+
+// PIN AWAL — WAJIB DIGANTI. Login pertama dengan PIN ini hanya membuka
+// layar ganti PIN; data tidak bisa diakses sebelum PIN diganti. Hash
+// salted-nya disimpan setupDatabase() ke Script Properties; PIN asli
+// tidak pernah disimpan di Script Properties, spreadsheet, Index.html,
+// atau log. Lupa PIN: pemilik menghapus PIN_HASH di Project Settings >
+// Script properties, lalu PIN awal berlaku sekali lagi + ganti paksa.
+var PIN_AWAL = '1234';
+
+// Placeholder: ID spreadsheet TIDAK perlu diisi manual. setupDatabase()
+// membuat spreadsheet di folder database/ dan menyimpan ID-nya di
+// Script Properties. Nilai ini hanya penanda "belum disiapkan".
+var ID_DATABASE_DUITKU = 'ID_DATABASE_DUITKU_KAMU';
+
+var NAMA_APLIKASI = 'DuitKu';
+var ZONA_WAKTU = 'Asia/Jakarta';
+var SHEET_TRANSAKSI = 'Transaksi';
+var SHEET_KATEGORI = 'Kategori';
+var SHEET_TARGET = 'Target';
+
+var HEADER_TRANSAKSI = ['ID', 'Tanggal', 'Jenis', 'Keterangan', 'Kategori', 'Jumlah'];
+var HEADER_KATEGORI = ['ID', 'Nama', 'Jenis'];
+var HEADER_TARGET = ['ID', 'Nama', 'Terkumpul', 'Target', 'Catatan'];
+
+var KATEGORI_AWAL = [
+  ['KAT-01', 'Penjualan', 'masuk'],
+  ['KAT-02', 'Bahan', 'keluar'],
+  ['KAT-03', 'Operasional', 'keluar'],
+  ['KAT-04', 'Pribadi', 'keluar'],
+  ['KAT-05', 'Lainnya', 'masuk']
+];
+
+// ---------------------------------------------------------------- halaman
+
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle(NAMA_APLIKASI + ' — Catatan Kas Usaha & Pribadi')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+// ---------------------------------------------------------------- penyiapan
+
+/**
+ * Jalankan SEKALI dari editor. Membuat folder database/ di samping project,
+ * spreadsheet DuitKu di dalamnya, sheet Transaksi/Kategori/Target, dan
+ * menyimpan ID spreadsheet ke Script Properties. Aman dijalankan ulang:
+ * database yang sudah ada dipakai lagi, tidak membuat duplikat.
+ */
+function setupDatabase() {
+  var props = PropertiesService.getScriptProperties();
+  pastikanPinAwal_(props);
+  var idTersimpan = props.getProperty('DB_ID');
+  if (idTersimpan) {
+    var ssAda = SpreadsheetApp.openById(idTersimpan);
+    pastikanSheet_(ssAda);
+    return 'Database sudah ada dan dipakai lagi: ' + ssAda.getName() +
+      ' (' + idTersimpan + '). Tidak ada file baru dibuat.';
+  }
+
+  var folderAplikasi = folderProject_();
+  var folderDatabase = ambilAtauBuatFolder_(folderAplikasi, 'database');
+  ambilAtauBuatFolder_(folderAplikasi, 'Cadangan');
+
+  var ss = SpreadsheetApp.create(NAMA_APLIKASI + ' — Database');
+  DriveApp.getFileById(ss.getId()).moveTo(folderDatabase);
+  pastikanSheet_(ss);
+  props.setProperty('DB_ID', ss.getId());
+  return 'Selesai. Spreadsheet "' + ss.getName() + '" dibuat di folder ' +
+    'database/ dengan sheet Transaksi, Kategori, dan Target. ' +
+    'Berikutnya: Deploy > New deployment > Web app (Me + Anyone).';
+}
+
+function folderProject_() {
+  var berkas = DriveApp.getFileById(ScriptApp.getScriptId());
+  var induk = berkas.getParents();
+  if (!induk.hasNext()) {
+    throw new Error('Project belum berada di dalam folder aplikasi. ' +
+      'Pindahkan project ini ke folder aplikasi di Drive, lalu jalankan lagi.');
+  }
+  return induk.next();
+}
+
+function ambilAtauBuatFolder_(induk, nama) {
+  var ada = induk.getFoldersByName(nama);
+  return ada.hasNext() ? ada.next() : induk.createFolder(nama);
+}
+
+function pastikanSheet_(ss) {
+  buatSheetJikaBelumAda_(ss, SHEET_TRANSAKSI, HEADER_TRANSAKSI);
+  var kategori = buatSheetJikaBelumAda_(ss, SHEET_KATEGORI, HEADER_KATEGORI);
+  buatSheetJikaBelumAda_(ss, SHEET_TARGET, HEADER_TARGET);
+  if (kategori.getLastRow() < 2) {
+    kategori.getRange(2, 1, KATEGORI_AWAL.length, HEADER_KATEGORI.length)
+      .setValues(KATEGORI_AWAL);
+  }
+  var bawaan = ss.getSheetByName('Sheet1');
+  if (bawaan && ss.getSheets().length > 1 && bawaan.getLastRow() === 0) {
+    ss.deleteSheet(bawaan);
+  }
+}
+
+function buatSheetJikaBelumAda_(ss, nama, header) {
+  var sheet = ss.getSheetByName(nama);
+  if (!sheet) sheet = ss.insertSheet(nama);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, header.length).setValues([header]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function getDb_() {
+  var id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+  if (!id || id === ID_DATABASE_DUITKU) {
+    throw new Error('Database belum disiapkan. Jalankan fungsi ' +
+      'setupDatabase() sekali dari editor Apps Script.');
+  }
+  return SpreadsheetApp.openById(id);
+}
+
+// ---------------------------------------------------------------- keamanan
+// Sesuai master prompt Kelas 1 Section 9: PIN dicek server-side lewat
+// cekPin, hash salted di Script Properties, token sesi di CacheService.
+
+var PROP_PIN_HASH = 'PIN_HASH';
+var PROP_PIN_SALT = 'PIN_SALT';
+var PROP_PIN_MASIH_AWAL = 'PIN_MASIH_AWAL';
+var MAKS_GAGAL_PIN = 5;
+var SESI_DETIK = 21600; // 6 jam, batas CacheService
+
+/** Hash salted SHA-256; hasil hex, PIN asli tidak pernah disimpan. */
+function hashPin_(pin, salt) {
+  var bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, salt + ':' + String(pin),
+    Utilities.Charset.UTF_8);
+  return bytes.map(function (b) {
+    var hex = (b < 0 ? b + 256 : b).toString(16);
+    return hex.length === 1 ? '0' + hex : hex;
+  }).join('');
+}
+

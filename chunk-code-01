@@ -1,0 +1,150 @@
+function simpanPin_(props, pin, masihAwal) {
+  var salt = Utilities.getUuid();
+  props.setProperty(PROP_PIN_SALT, salt);
+  props.setProperty(PROP_PIN_HASH, hashPin_(pin, salt));
+  props.setProperty(PROP_PIN_MASIH_AWAL, masihAwal ? '1' : '0');
+}
+
+/** Seed hash PIN awal sekali; juga jalur pemulihan bila hash dihapus pemilik. */
+function pastikanPinAwal_(props) {
+  if (!props.getProperty(PROP_PIN_HASH) || !props.getProperty(PROP_PIN_SALT)) {
+    simpanPin_(props, PIN_AWAL, true);
+  }
+}
+
+function pinCocok_(props, pin) {
+  pastikanPinAwal_(props);
+  return hashPin_(pin, props.getProperty(PROP_PIN_SALT)) ===
+    props.getProperty(PROP_PIN_HASH);
+}
+
+function buatSesi_(wajibGantiPin) {
+  var token = Utilities.getUuid() + Utilities.getUuid();
+  CacheService.getScriptCache().put('sesi:' + token, JSON.stringify({
+    peran: 'Pemilik', wajibGantiPin: !!wajibGantiPin
+  }), SESI_DETIK);
+  return token;
+}
+
+function sesiDariToken_(token) {
+  if (!token) return null;
+  var isi = CacheService.getScriptCache().get('sesi:' + String(token));
+  if (!isi) return null;
+  try { return JSON.parse(isi); } catch (e) { return null; }
+}
+
+/**
+ * Login PIN. Benar -> token sesi acak. PIN awal -> token hanya boleh
+ * memanggil gantiPin() sampai PIN diganti. Salah berulang diperlambat.
+ */
+function cekPin(pin) {
+  var cache = CacheService.getScriptCache();
+  var gagal = Number(cache.get('pin-gagal') || 0);
+  if (gagal >= MAKS_GAGAL_PIN) {
+    return { ok: false, pesan: 'PIN salah. Coba lagi sebentar lagi.' };
+  }
+  var props = PropertiesService.getScriptProperties();
+  if (!pinCocok_(props, String(pin || ''))) {
+    cache.put('pin-gagal', String(gagal + 1), 600);
+    return { ok: false, pesan: gagal + 1 >= MAKS_GAGAL_PIN
+      ? 'PIN salah. Coba lagi sebentar lagi.' : 'PIN salah. Coba lagi.' };
+  }
+  cache.remove('pin-gagal');
+  var wajibGanti = props.getProperty(PROP_PIN_MASIH_AWAL) === '1';
+  return { ok: true, token: buatSesi_(wajibGanti), wajibGantiPin: wajibGanti };
+}
+
+/** Validasi token tersimpan (refresh halaman tidak memaksa login ulang). */
+function cekSesi(token) {
+  var sesi = sesiDariToken_(token);
+  if (!sesi) return { ok: false };
+  return { ok: true, wajibGantiPin: !!sesi.wajibGantiPin };
+}
+
+function validasiPinBaru_(pinBaru) {
+  var pin = String(pinBaru || '');
+  if (!/^\d{4,8}$/.test(pin)) {
+    throw new Error('PIN baru harus 4-8 angka.');
+  }
+  if (pin === PIN_AWAL) {
+    throw new Error('PIN baru tidak boleh sama dengan PIN awal. Pilih PIN lain.');
+  }
+  return pin;
+}
+
+/** Ganti PIN paksa saat login pertama (token wajibGantiPin). */
+function gantiPin(token, pinBaru) {
+  var sesi = sesiDariToken_(token);
+  if (!sesi) throw new Error('Sesi berakhir. Masuk lagi dengan PIN.');
+  if (!sesi.wajibGantiPin) {
+    throw new Error('PIN sudah diganti. Ganti PIN berikutnya lewat Pengaturan.');
+  }
+  var pin = validasiPinBaru_(pinBaru);
+  simpanPin_(PropertiesService.getScriptProperties(), pin, false);
+  CacheService.getScriptCache().put('sesi:' + String(token), JSON.stringify({
+    peran: sesi.peran || 'Pemilik', wajibGantiPin: false
+  }), SESI_DETIK);
+  return { ok: true };
+}
+
+/** Ganti PIN dari Pengaturan: PIN lama diverifikasi server-side. */
+function gantiPinDariPengaturan(token, pinLama, pinBaru) {
+  wajibSesi_(token);
+  var props = PropertiesService.getScriptProperties();
+  if (!pinCocok_(props, String(pinLama || ''))) {
+    throw new Error('PIN lama salah.');
+  }
+  simpanPin_(props, validasiPinBaru_(pinBaru), false);
+  return { ok: true };
+}
+
+function logout(token) {
+  if (token) CacheService.getScriptCache().remove('sesi:' + String(token));
+  return { ok: true };
+}
+
+/** Setiap fungsi data memeriksa token dulu, sebelum baca/tulis apa pun. */
+function wajibSesi_(token) {
+  var sesi = sesiDariToken_(token);
+  if (!sesi) throw new Error('Sesi berakhir. Masuk lagi dengan PIN.');
+  if (sesi.wajibGantiPin) {
+    throw new Error('Ganti PIN awal dulu sebelum membuka data.');
+  }
+  return sesi;
+}
+
+// ---------------------------------------------------------------- baca data
+
+function bacaSheet_(ss, nama) {
+  var sheet = ss.getSheetByName(nama);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var nilai = sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).getValues();
+  return nilai.filter(function (baris) { return String(baris[0]).trim() !== ''; });
+}
+
+function barisKeTransaksi_(baris) {
+  return {
+    id: String(baris[0]),
+    tanggal: normalTanggal_(baris[1]),
+    jenis: String(baris[2]),
+    keterangan: String(baris[3]),
+    kategori: String(baris[4]),
+    jumlah: Number(baris[5]) || 0
+  };
+}
+
+/** Tanggal disimpan teks 'yyyy-MM-dd HH:mm' (Asia/Jakarta) agar urut & stabil. */
+function normalTanggal_(nilai) {
+  if (nilai instanceof Date) {
+    return Utilities.formatDate(nilai, ZONA_WAKTU, 'yyyy-MM-dd HH:mm');
+  }
+  return String(nilai).slice(0, 16);
+}
+
+function bacaTransaksi_(ss) {
+  return bacaSheet_(ss, SHEET_TRANSAKSI).map(barisKeTransaksi_)
+    .sort(function (a, b) { return a.tanggal < b.tanggal ? 1 : -1; });
+}
+
+function bacaKategori_(ss) {
+  return bacaSheet_(ss, SHEET_KATEGORI).map(function (b) {

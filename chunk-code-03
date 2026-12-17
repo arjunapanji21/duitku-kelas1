@@ -1,0 +1,117 @@
+  var keterangan = String(data.keterangan || '').trim();
+  if (!keterangan) throw new Error('Keterangan wajib diisi.');
+  var kategori = String(data.kategori || '').trim();
+  if (!kategori) throw new Error('Kategori wajib dipilih.');
+  return { jenis: data.jenis, jumlah: jumlah, keterangan: keterangan, kategori: kategori };
+}
+
+function idBaru_(awalan) {
+  return awalan + '-' + Utilities.formatDate(new Date(), ZONA_WAKTU, 'yyyyMMdd-HHmmss') +
+    '-' + Math.floor(Math.random() * 900 + 100);
+}
+
+function sekarangTeks_() {
+  return Utilities.formatDate(new Date(), ZONA_WAKTU, 'yyyy-MM-dd HH:mm');
+}
+
+function denganKunci_(fn) {
+  var kunci = LockService.getScriptLock();
+  kunci.waitLock(10000);
+  try { return fn(); } finally { kunci.releaseLock(); }
+}
+
+function tambahTransaksi(token, data) {
+  wajibSesi_(token);
+  var bersih = validasiTransaksi_(data);
+  return denganKunci_(function () {
+    var ss = getDb_();
+    var id = idBaru_('TRX');
+    ss.getSheetByName(SHEET_TRANSAKSI).appendRow(
+      [id, sekarangTeks_(), bersih.jenis, bersih.keterangan, bersih.kategori, bersih.jumlah]);
+    return { ok: true, id: id };
+  });
+}
+
+function cariBaris_(sheet, id) {
+  var nilai = sheet.getDataRange().getValues();
+  for (var i = 1; i < nilai.length; i++) {
+    if (String(nilai[i][0]) === String(id)) return i + 1;
+  }
+  return -1;
+}
+
+function ubahTransaksi(token, id, data) {
+  wajibSesi_(token);
+  var bersih = validasiTransaksi_(data);
+  return denganKunci_(function () {
+    var sheet = getDb_().getSheetByName(SHEET_TRANSAKSI);
+    var baris = cariBaris_(sheet, id);
+    if (baris < 0) throw new Error('Transaksi tidak ditemukan. Muat ulang halaman.');
+    sheet.getRange(baris, 3, 1, 4)
+      .setValues([[bersih.jenis, bersih.keterangan, bersih.kategori, bersih.jumlah]]);
+    return { ok: true, id: id };
+  });
+}
+
+function hapusTransaksi(token, id) {
+  wajibSesi_(token);
+  return denganKunci_(function () {
+    var sheet = getDb_().getSheetByName(SHEET_TRANSAKSI);
+    var baris = cariBaris_(sheet, id);
+    if (baris < 0) throw new Error('Transaksi tidak ditemukan. Muat ulang halaman.');
+    sheet.deleteRow(baris);
+    return { ok: true, id: id };
+  });
+}
+
+function tambahTarget(token, data) {
+  wajibSesi_(token);
+  var nama = String((data || {}).nama || '').trim();
+  var target = Math.round(Number((data || {}).target));
+  if (!nama) throw new Error('Nama target wajib diisi.');
+  if (!target || target <= 0) throw new Error('Nominal target harus lebih dari Rp0.');
+  return denganKunci_(function () {
+    var id = idBaru_('TGT');
+    getDb_().getSheetByName(SHEET_TARGET).appendRow([id, nama, 0, target, '']);
+    return { ok: true, id: id };
+  });
+}
+
+function isiTarget(token, id, jumlah) {
+  wajibSesi_(token);
+  var nominal = Math.round(Number(jumlah));
+  if (!nominal || nominal <= 0) throw new Error('Jumlah isi harus lebih dari Rp0.');
+  return denganKunci_(function () {
+    var sheet = getDb_().getSheetByName(SHEET_TARGET);
+    var baris = cariBaris_(sheet, id);
+    if (baris < 0) throw new Error('Target tidak ditemukan. Muat ulang halaman.');
+    var terkumpul = Number(sheet.getRange(baris, 3).getValue()) || 0;
+    sheet.getRange(baris, 3).setValue(terkumpul + nominal);
+    return { ok: true, terkumpul: terkumpul + nominal };
+  });
+}
+
+// ---------------------------------------------------------------- ekspor
+
+function csvAman_(nilai) {
+  var teks = String(nilai === null || nilai === undefined ? '' : nilai);
+  if (/[",\n]/.test(teks)) teks = '"' + teks.replace(/"/g, '""') + '"';
+  return teks;
+}
+
+/** Mengembalikan isi CSV; Index.html yang mengunduhnya sebagai berkas. */
+function eksporCsv(token, bulan) {
+  wajibSesi_(token);
+  var transaksi = bacaTransaksi_(getDb_()).filter(function (t) {
+    return !bulan || t.tanggal.slice(0, 7) === bulan;
+  }).reverse();
+  var baris = [HEADER_TRANSAKSI.join(',')];
+  transaksi.forEach(function (t) {
+    baris.push([t.id, t.tanggal, t.jenis, t.keterangan, t.kategori, t.jumlah]
+      .map(csvAman_).join(','));
+  });
+  return {
+    nama: 'duitku-transaksi-' + (bulan || 'semua') + '.csv',
+    isi: baris.join('\n')
+  };
+}
